@@ -45,22 +45,48 @@ type ObjectVersion struct {
 // ReqInfo stores the request info.
 // Reading/writing directly to struct requires appropriate R/W lock.
 type ReqInfo struct {
-	RemoteHost   string           // Client Host/IP
-	Host         string           // Node Host/IP
-	UserAgent    string           // User Agent
-	DeploymentID string           // x-minio-deployment-id
-	RequestID    string           // x-amz-request-id
-	API          string           // API name - GetObject PutObject NewMultipartUpload etc.
-	BucketName   string           `json:",omitempty"` // Bucket name
-	ObjectName   string           `json:",omitempty"` // Object name
-	VersionID    string           `json:",omitempty"` // corresponding versionID for the object
-	Objects      []ObjectVersion  `json:",omitempty"` // Only set during MultiObject delete handler.
-	Cred         auth.Credentials `json:"-"`
-	Region       string           `json:"-"`
-	Owner        bool             `json:"-"`
-	AuthType     string           `json:"-"`
-	tags         []KeyVal         // Any additional info not accommodated by above fields
+	RemoteHost           string           // Client Host/IP
+	Host                 string           // Node Host/IP
+	UserAgent            string           // User Agent
+	DeploymentID         string           // x-minio-deployment-id
+	RequestID            string           // x-amz-request-id
+	API                  string           // API name - GetObject PutObject NewMultipartUpload etc.
+	BucketName           string           `json:",omitempty"` // Bucket name
+	ObjectName           string           `json:",omitempty"` // Object name
+	VersionID            string           `json:",omitempty"` // corresponding versionID for the object
+	Objects              []ObjectVersion  `json:",omitempty"` // Only set during MultiObject delete handler.
+	Cred                 auth.Credentials `json:"-"`
+	Region               string           `json:"-"`
+	Owner                bool             `json:"-"`
+	AuthType             string           `json:"-"`
+	tags                 []KeyVal         // Any additional info not accommodated by above fields
+	presignReplayChecked bool             // presigned-URL replay guard ran for this request
 	sync.RWMutex
+}
+
+// PresignReplayChecked reports whether the presigned-URL replay guard has
+// already claimed the replay fingerprint for the current HTTP request.
+// Handlers may invoke the authentication funnel more than once for a single
+// request (e.g. extra object-lock permission checks); the claim must happen
+// exactly once per request.
+func (r *ReqInfo) PresignReplayChecked() bool {
+	if r == nil {
+		return false
+	}
+	r.RLock()
+	defer r.RUnlock()
+	return r.presignReplayChecked
+}
+
+// MarkPresignReplayChecked marks the replay guard as having run for the
+// current HTTP request.
+func (r *ReqInfo) MarkPresignReplayChecked() {
+	if r == nil {
+		return
+	}
+	r.Lock()
+	defer r.Unlock()
+	r.presignReplayChecked = true
 }
 
 // NewReqInfo :

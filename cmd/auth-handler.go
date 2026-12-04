@@ -362,7 +362,8 @@ func authenticateRequest(ctx context.Context, r *http.Request, action policy.Act
 
 	var cred auth.Credentials
 	var owner bool
-	switch getRequestAuthType(r) {
+	authType := getRequestAuthType(r)
+	switch authType {
 	case authTypeUnknown, authTypeStreamingSigned, authTypeStreamingSignedTrailer, authTypeStreamingUnsignedTrailer:
 		return ErrSignatureVersionNotSupported
 	case authTypePresignedV2, authTypeSignedV2:
@@ -411,6 +412,13 @@ func authenticateRequest(ctx context.Context, r *http.Request, action policy.Act
 	}
 
 	logger.GetReqInfo(ctx).Region = region
+
+	// Reject replays of presigned URLs (one-time use constraint). Expiry
+	// and signature tampering have already been verified above; the guard
+	// is idempotent for repeated authentication calls within one request.
+	if s3Err == ErrNone {
+		s3Err = checkPresignedReplay(ctx, r, authType)
+	}
 
 	return s3Err
 }

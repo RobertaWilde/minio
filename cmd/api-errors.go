@@ -451,6 +451,9 @@ const (
 
 	ErrIAMNotInitialized
 
+	// Presigned URL replay / one-time use protection.
+	ErrPresignedURLReplayed
+
 	apiErrCodeEnd // This is used only for the testing code
 )
 
@@ -873,6 +876,11 @@ var errorCodes = errorCodeMap{
 	ErrExpiredPresignRequest: {
 		Code:           "AccessDenied",
 		Description:    "Request has expired",
+		HTTPStatusCode: http.StatusForbidden,
+	},
+	ErrPresignedURLReplayed: {
+		Code:           "AccessDenied",
+		Description:    "Presigned URL replay detected: this presigned URL has already been used and one-time replay protection rejected the reuse",
 		HTTPStatusCode: http.StatusForbidden,
 	},
 	ErrRequestNotReadyYet: {
