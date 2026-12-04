@@ -152,7 +152,7 @@ func calculateSeedSignature(r *http.Request, trailers bool) (cred auth.Credentia
 	}
 
 	// Query string.
-	queryStr := req.Form.Encode()
+	queryStr := canonicalQueryString(req.URL.RawQuery)
 
 	// Get canonical request.
 	canonicalRequest := getCanonicalRequest(extractedSignedHeaders, payload, queryStr, req.URL.Path, req.Method)
@@ -168,6 +168,7 @@ func calculateSeedSignature(r *http.Request, trailers bool) (cred auth.Credentia
 
 	// Verify if signature match.
 	if !compareSignatureV4(newSignature, signV4Values.Signature) {
+		logQueryNormalizationDiagnostic(r)
 		return cred, "", "", time.Time{}, ErrSignatureDoesNotMatch
 	}
 

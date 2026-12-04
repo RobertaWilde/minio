@@ -29,6 +29,7 @@ import (
 	"bytes"
 	"crypto/subtle"
 	"encoding/hex"
+	"fmt"
 	"net/http"
 	"net/url"
 	"sort"
@@ -41,6 +42,7 @@ import (
 	"github.com/minio/minio/internal/auth"
 	"github.com/minio/minio/internal/hash/sha256"
 	xhttp "github.com/minio/minio/internal/http"
+	"github.com/minio/minio/internal/signature/querynorm"
 )
 
 // AWS Signature Version '4' constants.
@@ -115,6 +117,32 @@ func getCanonicalRequest(extractedSignedHeaders http.Header, payload, queryStr, 
 		payload,
 	}, "\n")
 	return canonicalRequest
+}
+
+// canonicalQueryString returns the deterministic AWS SigV4 canonical query
+// string for the raw URI query. It is byte-compatible with the historical
+// url.Values.Encode()+"+"->"%20" normalization for single-valued queries,
+// while applying the SigV4 rules for empty values, duplicate keys (values
+// sorted) and RFC 3986 encoding differences.
+func canonicalQueryString(rawQuery string) string {
+	return querynorm.Canonical(rawQuery)
+}
+
+// logQueryNormalizationDiagnostic records a segment-by-segment
+// normalization diagnosis when a signature mismatch can be explained by
+// divergent query normalization (for example duplicate parameters ordered
+// differently by another client). Ordinary single-valued requests with a
+// genuinely bad signature are silent, so tampered requests and test
+// vectors do not add log noise.
+func logQueryNormalizationDiagnostic(r *http.Request) {
+	if r == nil || r.URL == nil {
+		return
+	}
+	diagnosis := querynorm.Diagnose(r.URL.RawQuery)
+	if diagnosis.LegacyAvailable && !diagnosis.Divergent {
+		return
+	}
+	authNLogIf(r.Context(), fmt.Errorf("signature query normalization diagnosis:\n%s", diagnosis.String()))
 }
 
 // getScope generate a string of a specific date, an AWS region, and a service.
@@ -287,8 +315,10 @@ func doesPresignedSignatureMatch(hashedPayload string, r *http.Request, region s
 		}
 	}
 
-	// Get the encoded query.
-	encodedQuery := query.Encode()
+	// Get the encoded query and run it through the deterministic SigV4
+	// normalization so empty values, duplicate parameters and encoding
+	// variants are handled identically regardless of the client.
+	encodedQuery := canonicalQueryString(query.Encode())
 
 	// Verify if date query is same.
 	if req.Form.Get(xhttp.AmzDate) != query.Get(xhttp.AmzDate) {
@@ -332,6 +362,7 @@ func doesPresignedSignatureMatch(hashedPayload string, r *http.Request, region s
 
 	// Verify signature.
 	if !compareSignatureV4(req.Form.Get(xhttp.AmzSignature), newSignature) {
+		logQueryNormalizationDiagnostic(r)
 		return ErrSignatureDoesNotMatch
 	}
 
@@ -383,7 +414,7 @@ func doesSignatureMatch(hashedPayload string, r *http.Request, region string, st
 	}
 
 	// Query string.
-	queryStr := req.Form.Encode()
+	queryStr := canonicalQueryString(req.URL.RawQuery)
 
 	// Get canonical request.
 	canonicalRequest := getCanonicalRequest(extractedSignedHeaders, hashedPayload, queryStr, req.URL.Path, req.Method)
@@ -400,6 +431,7 @@ func doesSignatureMatch(hashedPayload string, r *http.Request, region string, st
 
 	// Verify if signature match.
 	if !compareSignatureV4(newSignature, signV4Values.Signature) {
+		logQueryNormalizationDiagnostic(r)
 		return ErrSignatureDoesNotMatch
 	}
 
