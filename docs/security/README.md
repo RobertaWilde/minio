@@ -168,6 +168,22 @@ The MinIO server requires an available KMS to en/decrypt SSE-S3 encrypted object
 - Seal/Unmount one/some master keys. That will lock all SSE-S3 encrypted objects protected by these master keys. All these objects can not be decrypted as long as the key(s) are sealed.
 - Delete one/some master keys. From a security standpoint, this is equal to erasing all SSE-S3 encrypted objects protected by these master keys. All these objects are lost forever as they cannot be decrypted. Especially deleting all master keys at the KMS is equivalent to secure erasing all SSE-S3 encrypted objects.
 
+## Presigned URL Replay Protection
+
+A presigned URL is a bearer credential: anyone who obtains it can use it until it expires. In addition to enforcing the embedded expiry (an expired or not-yet-valid presigned request is rejected with `AccessDenied`), MinIO records every successfully verified presigned signature in a bounded in-memory replay cache so that each presigned request takes effect exactly once. A second presentation of the same unexpired signature is rejected with `AccessDenied` (`Presigned request has already been used and cannot be replayed`).
+
+Behavior and guarantees:
+
+- **Expiry first**: expiry, credential validity and signature verification run before the replay cache is consulted. Requests that fail authentication are never recorded, so they cannot deny service to a legitimate holder and every rejection reflects the real permissions of the credential.
+- **Single effect**: the cache key is the request signature, namespaced by signature version (`v2`/`v4`). Distinct presigned URLs have distinct signatures and are therefore unaffected; identical replayed requests are rejected.
+- **Bounded overhead**: each accepted presigned request performs one O(1) cache operation. Entries expire at the presigned URL's own expiry time and the cache holds at most a fixed number of entries (least recently used eviction), giving memory usage a hard ceiling.
+- **Node-local state**: the cache is held in memory on each node. In a multi-node deployment a request replayed against a different node than the first one is not recognized; deploy clients (or a load balancer) with sticky routing, or front MinIO with a shared gateway, if cross-node replay guarantees are required.
+
+The behavior can be tuned with environment variables:
+
+- `MINIO_PRESIGNED_REPLAY_PROTECTION`: set to `off` to disable replay protection and restore the standard AWS S3 semantics where a presigned URL may be reused until it expires. Defaults to `on`.
+- `MINIO_PRESIGNED_REPLAY_CACHE`: maximum number of presigned signatures tracked per node. Defaults to `100000`. Non-positive or invalid values fall back to the default.
+
 ## Acronyms
 
 - **AEAD**: Authenticated Encryption with Associated Data

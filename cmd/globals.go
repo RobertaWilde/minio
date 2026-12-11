@@ -415,6 +415,19 @@ var (
 
 	globalDriveMonitoring = env.Get("_MINIO_DRIVE_ACTIVE_MONITORING", config.EnableOn) == config.EnableOn
 
+	// Presigned URLs are bearer credentials that stay valid for their whole
+	// validity window and can otherwise be replayed any number of times. The
+	// replay cache records every successfully verified presigned signature so
+	// that each presigned request takes effect exactly once. It is a bounded
+	// in-memory LRU with per-entry expiry, hence normal requests pay one
+	// O(1) map lookup and memory has a hard ceiling.
+	//
+	// MINIO_PRESIGNED_REPLAY_PROTECTION allows opting out (set to "off") for
+	// strict AWS-S3-compatible replay semantics. MINIO_PRESIGNED_REPLAY_CACHE
+	// caps the number of tracked signatures.
+	globalPresignedReplayProtection = env.Get("MINIO_PRESIGNED_REPLAY_PROTECTION", config.EnableOn) == config.EnableOn
+	globalPresignedReplayCache      = newPresignedReplayCache()
+
 	// Is MINIO_CI_CD set?
 	globalIsCICD bool
 

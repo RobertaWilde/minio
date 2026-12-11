@@ -28,6 +28,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	xhttp "github.com/minio/minio/internal/http"
 
@@ -180,6 +181,13 @@ func doesPresignV2SignatureMatch(r *http.Request) APIErrorCode {
 	expectedSignature := preSignatureV2(cred, r.Method, encodedResource, strings.Join(filteredQueries, "&"), r.Header, expires)
 	if !compareSignatureV2(gotSignature, expectedSignature) {
 		return ErrSignatureDoesNotMatch
+	}
+
+	// Valid and unexpired presigned V2 request: make sure this exact
+	// signature cannot be replayed. The check runs only after every other
+	// authentication step has succeeded.
+	if s3Err := checkPresignedReplay("v2", gotSignature, time.Unix(expiresInt, 0).UTC()); s3Err != ErrNone {
+		return s3Err
 	}
 
 	r.Form.Del(xhttp.Expires)

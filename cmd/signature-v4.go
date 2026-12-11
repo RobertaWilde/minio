@@ -335,6 +335,14 @@ func doesPresignedSignatureMatch(hashedPayload string, r *http.Request, region s
 		return ErrSignatureDoesNotMatch
 	}
 
+	// The signature is valid and unexpired; enforce that this exact
+	// presigned request can only take effect once. The entry lives until the
+	// presigned URL itself expires, so the cache size stays bounded by the
+	// number of concurrently valid signatures.
+	if s3Err := checkPresignedReplay("v4", req.Form.Get(xhttp.AmzSignature), t.Add(pSignValues.Expires)); s3Err != ErrNone {
+		return s3Err
+	}
+
 	r.Header.Set("x-amz-signature-age", strconv.FormatInt(UTCNow().Sub(pSignValues.Date).Milliseconds(), 10))
 
 	return ErrNone

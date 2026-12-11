@@ -182,6 +182,7 @@ const (
 	ErrAuthHeaderEmpty
 	ErrExpiredPresignRequest
 	ErrRequestNotReadyYet
+	ErrReplayedPresignRequest
 	ErrUnsignedHeaders
 	ErrMissingDateHeader
 	ErrInvalidQuerySignatureAlgo
@@ -878,6 +879,11 @@ var errorCodes = errorCodeMap{
 	ErrRequestNotReadyYet: {
 		Code:           "AccessDenied",
 		Description:    "Request is not valid yet",
+		HTTPStatusCode: http.StatusForbidden,
+	},
+	ErrReplayedPresignRequest: {
+		Code:           "AccessDenied",
+		Description:    "Presigned request has already been used and cannot be replayed",
 		HTTPStatusCode: http.StatusForbidden,
 	},
 	ErrSlowDownRead: {
