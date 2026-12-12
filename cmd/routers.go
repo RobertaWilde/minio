@@ -64,6 +64,8 @@ var globalMiddlewares = []mux.MiddlewareFunc{
 	//
 	// Validates all incoming requests to have a valid date header.
 	setAuthMiddleware,
+	// Reject replication writes aimed at a different or disallowed region.
+	setReplicationResidencyMiddleware,
 	// Redirect some pre-defined browser request paths to a static location
 	// prefix.
 	setBrowserRedirectMiddleware,

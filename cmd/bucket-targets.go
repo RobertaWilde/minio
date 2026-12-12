@@ -319,6 +319,9 @@ func (sys *BucketTargetSys) SetTarget(ctx context.Context, bucket string, tgt *m
 	if !tgt.Type.IsValid() && !update {
 		return BucketRemoteArnTypeInvalid{Bucket: bucket}
 	}
+	if err := validateResidencyRegion(tgt.Region); err != nil {
+		return err
+	}
 	clnt, err := sys.getRemoteTargetClient(tgt)
 	if err != nil {
 		return BucketRemoteTargetNotFound{Bucket: tgt.TargetBucket, Err: err}
@@ -655,6 +658,7 @@ func (sys *BucketTargetSys) getRemoteTargetClient(tcfg *madmin.BucketTarget) (*T
 		healthCheckDuration: hcDuration,
 		replicateSync:       tcfg.ReplicationSync,
 		Bucket:              tcfg.TargetBucket,
+		Region:              tcfg.Region,
 		StorageClass:        tcfg.StorageClass,
 		disableProxy:        tcfg.DisableProxy,
 		ARN:                 tcfg.Arn,
@@ -758,6 +762,7 @@ type TargetClient struct {
 	*minio.Client
 	healthCheckDuration time.Duration
 	Bucket              string // remote bucket target
+	Region              string // remote target region
 	replicateSync       bool
 	StorageClass        string // storage class on remote
 	disableProxy        bool

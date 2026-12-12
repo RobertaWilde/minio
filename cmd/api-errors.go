@@ -450,6 +450,7 @@ const (
 	ErrAdminNoSecretKey
 
 	ErrIAMNotInitialized
+	ErrReplicationResidencyViolation
 
 	apiErrCodeEnd // This is used only for the testing code
 )
@@ -1335,6 +1336,11 @@ var errorCodes = errorCodeMap{
 		Code:           "XMinioIAMNotInitialized",
 		Description:    "IAM sub-system not initialized yet, please try again.",
 		HTTPStatusCode: http.StatusServiceUnavailable,
+	},
+	ErrReplicationResidencyViolation: {
+		Code:           "XMinioReplicationResidencyViolation",
+		Description:    "Replication target is outside the permitted data residency boundary",
+		HTTPStatusCode: http.StatusForbidden,
 	},
 	ErrBucketMetadataNotInitialized: {
 		Code:           "XMinioBucketMetadataNotInitialized",

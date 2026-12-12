@@ -399,6 +399,10 @@ func (api objectAPIHandlers) ResetBucketReplicationStartHandler(w http.ResponseW
 	target.ResetID = resetID
 	rinfo.Targets = append(rinfo.Targets, ResyncTarget{Arn: tgtArns[0], ResetID: target.ResetID})
 	if err = globalBucketTargetSys.SetTarget(ctx, bucket, &target, true); err != nil {
+		if isResidencyViolation(err) {
+			writeErrorResponseJSON(ctx, w, errorCodes.ToAPIErrWithErr(ErrReplicationResidencyViolation, err), r.URL)
+			return
+		}
 		switch err.(type) {
 		case RemoteTargetConnectionErr:
 			writeErrorResponseJSON(ctx, w, errorCodes.ToAPIErrWithErr(ErrReplicationRemoteConnectionError, err), r.URL)

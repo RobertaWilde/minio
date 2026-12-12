@@ -1588,7 +1588,7 @@ func (j *BatchJobRequest) load(ctx context.Context, api ObjectLayer, name string
 
 func batchReplicationOpts(ctx context.Context, sc string, objInfo ObjectInfo) (putOpts minio.PutObjectOptions, isMP bool, err error) {
 	// TODO: support custom storage class for remote replication
-	putOpts, isMP, err = putReplicationOpts(ctx, "", objInfo)
+	putOpts, isMP, err = putReplicationOpts(ctx, "", "", objInfo)
 	if err != nil {
 		return putOpts, isMP, err
 	}

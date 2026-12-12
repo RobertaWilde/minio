@@ -113,6 +113,9 @@ func validateReplicationDestination(ctx context.Context, bucket string, rCfg *re
 		if arn.Type != madmin.ReplicationService {
 			return sameTarget, toAPIError(ctx, BucketRemoteArnTypeInvalid{Bucket: bucket})
 		}
+		if err := validateResidencyRegion(arn.Region); err != nil {
+			return sameTarget, errorCodes.ToAPIErrWithErr(ErrReplicationResidencyViolation, err)
+		}
 		clnt := globalBucketTargetSys.GetRemoteTargetClient(bucket, arnStr)
 		if clnt == nil {
 			return sameTarget, toAPIError(ctx, BucketRemoteTargetNotFound{Bucket: bucket})
@@ -290,7 +293,7 @@ func mustReplicate(ctx context.Context, bucket, object string, mopts mustReplica
 	if ok {
 		opts.UserTags = tagStr
 	}
-	tgtArns := cfg.FilterTargetArns(opts)
+	tgtArns := filterResidencyTargetARNs(bucket, cfg.FilterTargetArns(opts))
 	for _, tgtArn := range tgtArns {
 		tgt := globalBucketTargetSys.GetRemoteTargetClient(bucket, tgtArn)
 		// the target online status should not be used here while deciding
@@ -367,7 +370,7 @@ func checkReplicateDelete(ctx context.Context, bucket string, dobj ObjectToDelet
 		VersionID:    dobj.VersionID,
 		OpType:       replication.DeleteReplicationType,
 	}
-	tgtArns := rcfg.FilterTargetArns(opts)
+	tgtArns := filterResidencyTargetARNs(bucket, rcfg.FilterTargetArns(opts))
 	dsc.targetsMap = make(map[string]replicateTargetDecision, len(tgtArns))
 	if len(tgtArns) == 0 {
 		return dsc
@@ -506,6 +509,10 @@ func replicateDelete(ctx context.Context, dobj DeletedObjectReplicationInfo, obj
 		}
 		// if dobj.TargetArn is not empty string, this is a case of specific target being re-synced.
 		if dobj.TargetArn != "" && dobj.TargetArn != tgtEntry.Arn {
+			continue
+		}
+		if !residencyTargetAllowed(bucket, tgtEntry.Arn) {
+			residencyMonitor().RecordBlockedPlacement()
 			continue
 		}
 		tgtClnt := globalBucketTargetSys.GetRemoteTargetClient(bucket, tgtEntry.Arn)
@@ -712,7 +719,7 @@ func replicateDeleteToTarget(ctx context.Context, dobj DeletedObjectReplicationI
 	return rinfo
 }
 
-func getCopyObjMetadata(oi ObjectInfo, sc string) map[string]string {
+func getCopyObjMetadata(oi ObjectInfo, sc, targetRegion string) map[string]string {
 	meta := make(map[string]string, len(oi.UserDefined))
 	for k, v := range oi.UserDefined {
 		if stringsHasPrefixFold(k, ReservedMetadataPrefixLower) {
@@ -752,6 +759,10 @@ func getCopyObjMetadata(oi ObjectInfo, sc string) map[string]string {
 	meta[xhttp.MinIOSourceETag] = oi.ETag
 	meta[xhttp.MinIOSourceMTime] = oi.ModTime.UTC().Format(time.RFC3339Nano)
 	meta[xhttp.AmzBucketReplicationStatus] = replication.Replica.String()
+	delete(meta, xhttp.MinIOTargetResidencyRegion)
+	if targetRegion != "" {
+		meta[xhttp.MinIOTargetResidencyRegion] = targetRegion
+	}
 	return meta
 }
 
@@ -775,7 +786,7 @@ func (m caseInsensitiveMap) Lookup(key string) (string, bool) {
 	return "", false
 }
 
-func putReplicationOpts(ctx context.Context, sc string, objInfo ObjectInfo) (putOpts minio.PutObjectOptions, isMP bool, err error) {
+func putReplicationOpts(ctx context.Context, sc, targetRegion string, objInfo ObjectInfo) (putOpts minio.PutObjectOptions, isMP bool, err error) {
 	meta := make(map[string]string)
 	isSSEC := crypto.SSEC.IsEncrypted(objInfo.UserDefined)
 
@@ -845,6 +856,10 @@ func putReplicationOpts(ctx context.Context, sc string, objInfo ObjectInfo) (put
 			}
 			putOpts.Internal.TaggingTimestamp = tagTimestamp
 		}
+	}
+	delete(meta, xhttp.MinIOTargetResidencyRegion)
+	if targetRegion != "" {
+		meta[xhttp.MinIOTargetResidencyRegion] = targetRegion
 	}
 
 	lkMap := caseInsensitiveMap(objInfo.UserDefined)
@@ -1066,6 +1081,18 @@ func replicateObject(ctx context.Context, ri ReplicateObjectInfo, objectAPI Obje
 		SSEC:     ri.SSEC,
 		UserTags: ri.UserTags,
 	})
+	tgtArns = filterResidencyTargetARNs(bucket, tgtArns)
+	if len(tgtArns) == 0 {
+		replLogOnceIf(ctx, errNoResidencyTarget(bucket, object), "residency-no-target-"+bucket+"/"+object)
+		sendEvent(eventArgs{
+			EventName:  event.ObjectReplicationNotTracked,
+			BucketName: bucket,
+			Object:     ri.ToObjectInfo(),
+			UserAgent:  "Internal: [Replication]",
+			Host:       globalLocalNodeName,
+		})
+		return
+	}
 	// Lock the object name before starting replication.
 	// Use separate lock that doesn't collide with regular objects.
 	lk := objectAPI.NewNSLock(bucket, "/[replicate]/"+object)
@@ -1297,7 +1324,7 @@ func (ri ReplicateObjectInfo) replicateObject(ctx context.Context, objectAPI Obj
 	// use core client to avoid doing multipart on PUT
 	c := &minio.Core{Client: tgt.Client}
 
-	putOpts, isMP, err := putReplicationOpts(ctx, tgt.StorageClass, objInfo)
+	putOpts, isMP, err := putReplicationOpts(ctx, tgt.StorageClass, tgt.Region, objInfo)
 	if err != nil {
 		replLogIf(ctx, fmt.Errorf("failure setting options for replication bucket:%s err:%w", bucket, err))
 		sendEvent(eventArgs{
@@ -1579,12 +1606,12 @@ applyAction:
 				dstOpts.Internal.LegalholdTimestamp = ondiskTimestamp
 			}
 		}
-		if _, rinfo.Err = c.CopyObject(ctx, tgt.Bucket, object, tgt.Bucket, object, getCopyObjMetadata(objInfo, tgt.StorageClass), srcOpts, dstOpts); rinfo.Err != nil {
+		if _, rinfo.Err = c.CopyObject(ctx, tgt.Bucket, object, tgt.Bucket, object, getCopyObjMetadata(objInfo, tgt.StorageClass, tgt.Region), srcOpts, dstOpts); rinfo.Err != nil {
 			rinfo.ReplicationStatus = replication.Failed
 			replLogIf(ctx, fmt.Errorf("unable to replicate metadata for object %s/%s(%s) to target %s: %w", bucket, objInfo.Name, objInfo.VersionID, tgt.EndpointURL(), rinfo.Err))
 		}
 	} else {
-		putOpts, isMP, err := putReplicationOpts(ctx, tgt.StorageClass, objInfo)
+		putOpts, isMP, err := putReplicationOpts(ctx, tgt.StorageClass, tgt.Region, objInfo)
 		if err != nil {
 			replLogIf(ctx, fmt.Errorf("failed to set replicate options for object %s/%s(%s) (target %s) err:%w", bucket, objInfo.Name, objInfo.VersionID, tgt.EndpointURL(), err))
 			sendEvent(eventArgs{
@@ -2525,6 +2552,11 @@ func scheduleReplication(ctx context.Context, oi ObjectInfo, o ObjectLayer, dsc 
 		ri.Checksum = oi.Checksum
 	}
 	if dsc.Synchronous() {
+		if policy := residencyPolicy(); policy.Enabled() {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, policy.MaxLatency())
+			defer cancel()
+		}
 		replicateObject(ctx, ri, o)
 	} else {
 		globalReplicationPool.Get().queueReplicaTask(ri)
@@ -2904,11 +2936,11 @@ func (s *replicationResyncer) resyncBucket(ctx context.Context, objectAPI Object
 		Config:  cfg,
 		remotes: tgts,
 	}
-	tgtArns := cfg.FilterTargetArns(
+	tgtArns := filterResidencyTargetARNs(opts.bucket, cfg.FilterTargetArns(
 		replication.ObjectOpts{
 			OpType:    replication.ResyncReplicationType,
 			TargetArn: opts.arn,
-		})
+		}))
 	if len(tgtArns) != 1 {
 		replLogIf(ctx, fmt.Errorf("replication resync failed for %s - arn specified %s is missing in the replication config", opts.bucket, opts.arn))
 		return
@@ -3078,11 +3110,11 @@ func (s *replicationResyncer) start(ctx context.Context, objAPI ObjectLayer, opt
 	if err != nil {
 		return err
 	}
-	tgtArns := cfg.FilterTargetArns(
+	tgtArns := filterResidencyTargetARNs(opts.bucket, cfg.FilterTargetArns(
 		replication.ObjectOpts{
 			OpType:    replication.ResyncReplicationType,
 			TargetArn: opts.arn,
-		})
+		}))
 
 	if len(tgtArns) == 0 {
 		return fmt.Errorf("arn %s specified for resync not found in replication config", opts.arn)

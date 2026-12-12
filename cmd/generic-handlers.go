@@ -41,6 +41,7 @@ import (
 	xhttp "github.com/minio/minio/internal/http"
 	"github.com/minio/minio/internal/logger"
 	"github.com/minio/minio/internal/mcontext"
+	"github.com/minio/minio/internal/residency"
 )
 
 const (
@@ -465,6 +466,43 @@ func setRequestValidityMiddleware(h http.Handler) http.Handler {
 				defer logger.AuditLog(r.Context(), w, r, mustGetClaimsFromToken(r))
 				writeErrorResponse(r.Context(), w, errorCodes.ToAPIErr(ErrInsecureSSECustomerRequest), r.URL)
 			}
+			return
+		}
+		h.ServeHTTP(w, r)
+	})
+}
+
+// setReplicationResidencyMiddleware binds a replication request to the region
+// reported by the target. The source server declares the expected region and
+// the destination rejects the write if its actual region differs or is not
+// permitted. This closes the gap between a stale target label and the region
+// where bytes would otherwise be persisted.
+func setReplicationResidencyMiddleware(h http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		declared := r.Header.Get(xhttp.MinIOTargetResidencyRegion)
+		isReplicationRequest := r.Header.Get(xhttp.MinIOSourceReplicationRequest) == "true"
+		if declared == "" {
+			if isReplicationRequest {
+				if err := validateResidencyRegion(globalSite.Region()); err != nil {
+					residencyMonitor().RecordBlockedPlacement()
+					writeErrorResponse(r.Context(), w, errorCodes.ToAPIErrWithErr(ErrReplicationResidencyViolation, err), r.URL)
+					return
+				}
+			}
+			h.ServeHTTP(w, r)
+			return
+		}
+		r.Header.Del(xhttp.MinIOTargetResidencyRegion)
+
+		actual := globalSite.Region()
+		if residency.NormalizeRegion(declared) != residency.NormalizeRegion(actual) {
+			residencyMonitor().RecordBlockedPlacement()
+			writeErrorResponse(r.Context(), w, errorCodes.ToAPIErr(ErrReplicationResidencyViolation), r.URL)
+			return
+		}
+		if err := validateResidencyRegion(actual); err != nil {
+			residencyMonitor().RecordBlockedPlacement()
+			writeErrorResponse(r.Context(), w, errorCodes.ToAPIErrWithErr(ErrReplicationResidencyViolation, err), r.URL)
 			return
 		}
 		h.ServeHTTP(w, r)

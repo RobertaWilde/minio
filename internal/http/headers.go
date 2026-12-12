@@ -227,6 +227,8 @@ const (
 	MinIOSourceProxyRequest = "X-Minio-Source-Proxy-Request"
 	// Header indicates that this request is a replication request to create a REPLICA
 	MinIOSourceReplicationRequest = "X-Minio-Source-Replication-Request"
+	// Header declares the region in which a replication target expects to store the object.
+	MinIOTargetResidencyRegion = "X-Minio-Replication-Residency-Region"
 	// Header checks replication permissions without actually completing replication
 	MinIOSourceReplicationCheck = "X-Minio-Source-Replication-Check"
 	// Header indicates replication reset status.
